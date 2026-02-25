@@ -1,0 +1,159 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # Analytics Service (Java + Netty + Kafka)
+  # ============================================================================
+  analytics-service:
+    build: .
+    container_name: creatorhub-analytics
+    ports:
+      - "8082:8082"  # WebSocket server
+    environment:
+      # WebSocket Configuration
+      WEBSOCKET_PORT: 8082
+      BOSS_THREADS: 1
+      WORKER_THREADS: 4
+
+      # Kafka Configuration
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_GROUP_ID: analytics-service
+      ANALYTICS_TOPIC: analytics.events
+      KAFKA_CONSUMER_THREADS: 4
+
+      # Cassandra Configuration
+      CASSANDRA_HOST: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: creatorhub
+      CASSANDRA_DATACENTER: datacenter1
+
+      # Redis Configuration
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      REDIS_TTL_SECONDS: 300
+
+      # Processing Configuration
+      WINDOW_SIZE_SECONDS: 60
+      BATCH_SIZE: 100
+      FLUSH_INTERVAL_MS: 5000
+
+      # JVM Options
+      JAVA_OPTS: "-Xms256m -Xmx1g -XX:+UseG1GC"
+    depends_on:
+      - kafka
+      - cassandra
+      - redis
+    networks:
+      - creatorhub-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8082/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ============================================================================
+  # Apache Kafka (Event Streaming)
+  # ============================================================================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: creatorhub-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - creatorhub-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: creatorhub-kafka
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    depends_on:
+      - zookeeper
+    networks:
+      - creatorhub-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ============================================================================
+  # Cassandra (Time-Series Storage)
+  # ============================================================================
+  cassandra:
+    image: cassandra:4.1
+    container_name: creatorhub-cassandra
+    ports:
+      - "9042:9042"
+    environment:
+      CASSANDRA_CLUSTER_NAME: creatorhub-cluster
+      CASSANDRA_DC: datacenter1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+      - ./schema:/schema
+    networks:
+      - creatorhub-network
+    healthcheck:
+      test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ============================================================================
+  # Redis (Hot Cache)
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: creatorhub-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - creatorhub-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # ============================================================================
+  # Kafka UI (Optional - for development)
+  # ============================================================================
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: creatorhub-kafka-ui
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    depends_on:
+      - kafka
+    networks:
+      - creatorhub-network
+
+networks:
+  creatorhub-network:
+    driver: bridge
+
+volumes:
+  cassandra-data:
+    driver: local

@@ -1,0 +1,90 @@
+version: '3.8'
+
+services:
+  # Content Service
+  content-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: creatorhub-content-service
+    ports:
+      - "8081:8081"
+    environment:
+      - PORT=8081
+      - CASSANDRA_HOST=cassandra
+      - CASSANDRA_KEYSPACE=creatorhub
+      - REDIS_ADDR=redis:6379
+      - REDIS_PASSWORD=
+      - MEMCACHED_ADDR=memcached:11211
+    depends_on:
+      - cassandra
+      - redis
+      - memcached
+    networks:
+      - creatorhub-network
+    restart: unless-stopped
+
+  # Cassandra (L3 - Permanent Storage)
+  cassandra:
+    image: cassandra:4.1
+    container_name: creatorhub-cassandra
+    ports:
+      - "9042:9042"
+    environment:
+      - CASSANDRA_CLUSTER_NAME=creatorhub-cluster
+      - CASSANDRA_DC=datacenter1
+      - CASSANDRA_RACK=rack1
+      - CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch
+      - MAX_HEAP_SIZE=512M
+      - HEAP_NEWSIZE=100M
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+      - ./schema:/schema
+    networks:
+      - creatorhub-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # Redis (L1 - Hot Cache)
+  redis:
+    image: redis:7-alpine
+    container_name: creatorhub-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - creatorhub-network
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Memcached (L2 - Warm Cache)
+  memcached:
+    image: memcached:1.6-alpine
+    container_name: creatorhub-memcached
+    ports:
+      - "11211:11211"
+    command: memcached -m 128
+    networks:
+      - creatorhub-network
+    restart: unless-stopped
+
+networks:
+  creatorhub-network:
+    driver: bridge
+
+volumes:
+  cassandra-data:
+    driver: local
+  redis-data:
+    driver: local
